@@ -1,14 +1,21 @@
 import SwiftUI
 import AppKit
+import Carbon.HIToolbox
+import CryptoKit
+import UniformTypeIdentifiers
 
 // Bowtique: sets the wallpaper and macOS's own "Icon, widget & folder color" to match it. Nothing else.
 let picturesFolder = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0].appending(path: "Bowtique")
+let sharedFolder = picturesFolder.appending(path: "Shared with Me")
+let supportFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "Bowtique")
 let settings = UserDefaults.standard
 let backup = UserDefaults(suiteName: "bowtique.backup")!
 
 /// Every folder inside Pictures/Bowtique is a collection. `defaults write io.github.1ayanabil1.bowtique folders -array <path> ...` uses other folders instead.
 func collectionFolders() throws -> [URL] {
-    if let f = settings.stringArray(forKey: "folders"), !f.isEmpty { return f.map { URL(filePath: $0, directoryHint: .isDirectory) } }
+    if let f = settings.stringArray(forKey: "folders"), !f.isEmpty {
+        return f.map { URL(filePath: $0, directoryHint: .isDirectory) } + (FileManager.default.fileExists(atPath: sharedFolder.path) ? [sharedFolder] : [])
+    }
     return try FileManager.default.contentsOfDirectory(at: picturesFolder, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
         .filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
         .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
@@ -41,15 +48,49 @@ let iconKeys = ["AppleIconAppearanceTheme", "AppleIconAppearanceTintColor", "App
 
 struct ThemeError: LocalizedError { let text: String; var errorDescription: String? { text } }
 
+/// Which version of a look to show. The Mac's own Light or Dark Mode is only read, never changed.
+enum Style: String, CaseIterable {
+    case light = "Light", dark = "Dark", auto = "Match My Mac"
+    static var current: Style {
+        get {
+            if let s = settings.string(forKey: "style").flatMap(Style.init) { return s }
+            return ["TintedDark": .dark, "TintedAutomatic": .auto][pref(iconKeys[0]) ?? ""] ?? .light
+        }
+        set { settings.set(newValue.rawValue, forKey: "style") }
+    }
+    static var isDark: Bool { current == .dark || current == .auto && pref("AppleInterfaceStyle") == "Dark" }
+    var iconTheme: (UInt32, String) { self == .light ? (7, "TintedLight") : self == .dark ? (8, "TintedDark") : (6, "TintedAutomatic") }
+}
+
 struct Theme: Identifiable {
     let url: URL, thumb: NSImage, color: NSColor
+    /// How much light the dark version keeps. 1 means the picture is dark already.
+    let dim: Double
     var id: URL { url }
     var name: String { niceName(url) }
 
     init?(_ url: URL) {
-        let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 640] as CFDictionary
+        let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 640] as CFDictionary
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { return nil }
         self.url = url; thumb = NSImage(cgImage: img, size: .zero); color = mainColor(img)
+        let b = brightness(img); dim = b < 0.3 ? 1 : max(0.38, 0.28 / b)
+    }
+
+    // The dark version is a separate file outside the pictures folder, made the first time it's needed. Its name comes from the picture's path, so it can be traced back to its look.
+    private var darkFile: URL {
+        let id = SHA256.hash(data: Data(url.path.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        return supportFolder.appending(path: "Dark/\(url.deletingPathExtension().lastPathComponent) \(id).jpg")
+    }
+    /// A deep version of the look's own color. Darkening with black turns pale pinks grey.
+    var shade: NSColor { NSColor(colorSpace: .sRGB, hue: color.hueComponent, saturation: min(1, color.saturationComponent * 1.9), brightness: 0.2, alpha: 1) }
+    func shows(_ u: URL?) -> Bool { u != nil && (u!.path == url.path || u!.path == darkFile.path) }
+    func picture() throws -> URL {
+        guard Style.isDark, dim < 1 else { return url }
+        func date(_ u: URL) -> Date? { (try? FileManager.default.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date }
+        if let made = date(darkFile), let source = date(url), made >= source { return darkFile }
+        try FileManager.default.createDirectory(at: darkFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try cleanJPEG(url, to: darkFile, dim: dim, shade: shade)
+        return darkFile
     }
 }
 
@@ -83,6 +124,58 @@ final class Library {
     }
 }
 
+/// Writes a fresh JPEG with only the picture in it. Photos can carry the place they were taken, so nothing else is copied.
+func cleanJPEG(_ from: URL, to: URL, dim: Double = 1, shade: NSColor = .black) throws {
+    let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 6016] as CFDictionary
+    let bad = ThemeError(text: "Bowtique can't use \(from.lastPathComponent). Try a JPG, PNG or HEIC picture.")
+    guard let src = CGImageSourceCreateWithURL(from as CFURL, nil), var img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { throw bad }
+    if dim < 1 {
+        let r = CGRect(x: 0, y: 0, width: img.width, height: img.height)
+        guard let c = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.displayP3)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw bad }
+        c.setFillColor(shade.cgColor); c.fill(r); c.setAlpha(dim); c.draw(img, in: r)
+        guard let out = c.makeImage() else { throw bad }
+        img = out
+    }
+    let data = NSMutableData()
+    guard let d = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw bad }
+    CGImageDestinationAddImage(d, img, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+    guard CGImageDestinationFinalize(d) else { throw bad }
+    try data.write(to: to, options: .atomic)
+}
+
+/// Adds pictures someone shared as looks. Never replaces a picture that's already there.
+func importPictures(_ files: [URL]) throws {
+    try FileManager.default.createDirectory(at: sharedFolder, withIntermediateDirectories: true)
+    for f in files {
+        let name = f.deletingPathExtension().lastPathComponent
+        var to = sharedFolder.appending(path: name + ".jpg"), n = 2
+        while FileManager.default.fileExists(atPath: to.path) { to = sharedFolder.appending(path: "\(name) \(n).jpg"); n += 1 }
+        try cleanJPEG(f, to: to)
+    }
+}
+
+/// What the Share button sends: the picture under its look's name.
+struct SharedLook: Transferable {
+    let theme: Theme
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .jpeg) { look in
+            let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let f = dir.appending(path: look.theme.name.replacingOccurrences(of: "/", with: "-") + ".jpg")
+            try cleanJPEG(look.theme.url, to: f)
+            return SentTransferredFile(f)
+        }
+    }
+}
+
+/// Average brightness, 0 to 1.
+func brightness(_ img: CGImage) -> Double {
+    let n = 32; var px = [UInt8](repeating: 0, count: n * n)
+    let ctx = CGContext(data: &px, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: n, height: n))
+    return Double(px.reduce(0) { $0 + Int($1) }) / Double(px.count) / 255
+}
+
 /// The picture's strongest colour family. A plain average would turn pale pictures muddy.
 func mainColor(_ img: CGImage) -> NSColor {
     let n = 160; var px = [UInt8](repeating: 0, count: n * n * 4)
@@ -112,7 +205,7 @@ func mainColor(_ img: CGImage) -> NSColor {
 /// The settings object System Settings uses for the icon colour, so open apps recolour at once.
 /// It is not public API: if a macOS update removes it, we write the same preferences and they show after logging out.
 struct IconLook {
-    static let other: UInt32 = 10, tintedLight: UInt32 = 7
+    static let other: UInt32 = 10
     let obj: NSObject
     init?() {
         guard let cls = NSClassFromString("SLSIconAppearanceConfiguration") as? NSObject.Type else { return nil }
@@ -168,16 +261,30 @@ var iconsThemed: Bool { backup.string(forKey: "applied") != nil }
 var canRestoreNow: Bool { iconsThemed || NSScreen.screens.contains { s in wallpaper(s).map { walls[screenID(s) + "|" + $0.path] != nil } ?? false } }
 
 func apply(_ t: Theme) throws {
-    var w = walls
+    try setPicture(t, on: NSScreen.screens)
+    try applyColor(t)
+}
+
+/// Gives each display the light or dark version of the look it already shows, then matches the icons to the main display.
+func restyle(_ themes: [Theme], icons: Bool) throws {
     for s in NSScreen.screens {
-        guard let old = wallpaper(s), old.path != t.url.path else { continue }
+        guard let now = wallpaper(s), let t = themes.first(where: { $0.shows(now) }) else { continue }
+        if try t.picture().path != now.path { try setPicture(t, on: [s]) }
+        if icons, s == NSScreen.main { try applyColor(t) }
+    }
+}
+
+func setPicture(_ t: Theme, on screens: [NSScreen]) throws {
+    let pic = try t.picture()
+    var w = walls
+    for s in screens {
+        guard let old = wallpaper(s), old.path != pic.path else { continue }
         let id = screenID(s) + "|"
-        w[id + t.url.path] = w[id + old.path] ?? old.path   // theme after theme keeps the real original
+        w[id + pic.path] = w[id + old.path] ?? old.path   // theme after theme keeps the real original
     }
     let fill: [NSWorkspace.DesktopImageOptionKey: Any] = [.imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue, .allowClipping: true]
-    for s in NSScreen.screens { try NSWorkspace.shared.setDesktopImageURL(t.url, for: s, options: fill) }
+    for s in screens { try NSWorkspace.shared.setDesktopImageURL(pic, for: s, options: fill) }
     walls = w
-    try applyColor(t)
 }
 
 func applyColor(_ t: Theme) throws {
@@ -187,14 +294,14 @@ func applyColor(_ t: Theme) throws {
         for k in iconKeys { backup.set(pref(k), forKey: k) }
         if let look { for k in ["iconAppearanceTheme", "iconTintColorName"] { backup.set(Int(look.get(k)), forKey: k) } }
     }
-    let c = t.color, tinted = pref(iconKeys[0])?.hasPrefix("Tinted") == true
+    let c = t.color, icon = Style.current.iconTheme
     if let look {
-        if !tinted { look.set("setIconAppearanceTheme:", IconLook.tintedLight) }
+        look.set("setIconAppearanceTheme:", icon.0)
         look.set("setIconTintColorName:", IconLook.other)
         look.set(color: CGColor(srgbRed: c.redComponent, green: c.greenComponent, blue: c.blueComponent, alpha: 0.916))
         look.save()
     } else {
-        if !tinted { setPref(iconKeys[0], "TintedLight") }
+        setPref(iconKeys[0], icon.1)
         setPref(iconKeys[1], "Other")
         setPref(iconKeys[2], String(format: "%.6f %.6f %.6f 0.916000", c.redComponent, c.greenComponent, c.blueComponent))
     }
@@ -228,6 +335,8 @@ func restore() throws {
 
 // a plain model object, because @State needs full Xcode and this builds with the command line tools
 final class Model: ObservableObject {
+    static let shared = Model()
+    @Published var style = Style.current { didSet { Style.current = style; styleChanged() } }
     @Published var shelves: [Shelf] = []
     @Published var loading = true
     private let library = Library()
@@ -245,17 +354,25 @@ final class Model: ObservableObject {
             // let the swipe finish before asking which picture is showing
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self?.desktopChanged() }
         }
+        modeWatcher = DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if self?.style == .auto { self?.styleChanged() } }
+        }
+    }
+    private var modeWatcher: NSObjectProtocol?
+    /// Other desktops get their light or dark version when you next visit them; macOS only lets apps change the one in view.
+    func styleChanged() {
+        syncPrefs()
+        run { try restyle(themes, icons: iconsThemed) }
     }
     /// macOS has one icon color for the whole Mac, so follow the theme of whichever desktop is in view.
     func desktopChanged() {
         refreshCurrent()
-        guard matchDesktops, iconsThemed, let t = themes.first(where: isOn) else { return }
-        do { try applyColor(t) } catch { message = error.localizedDescription }
-        canRestore = canRestoreNow
+        guard iconsThemed, themes.contains(where: isOn) else { return }
+        run { try restyle(themes, icons: matchDesktops) }
     }
     @Published var message: String?
 
-    func isOn(_ t: Theme) -> Bool { t.url.path == current?.path }
+    func isOn(_ t: Theme) -> Bool { t.shows(current) }
     var tint: Color {
         guard let t = themes.first(where: isOn) else { return .pink }
         return Color(nsColor: t.color)
@@ -282,6 +399,12 @@ final class Model: ObservableObject {
             }
         }
     }
+    func add(_ files: [URL]) {
+        // a picture dragged from a web page can arrive as a link, and Bowtique only goes online for updates
+        guard files.allSatisfy(\.isFileURL) else { message = "Save the picture to your Mac first, then drop it here."; return }
+        run { try importPictures(files) }
+        reload()
+    }
     func openPictures() {
         do { if let f = try collectionFolders().first { NSWorkspace.shared.open(settings.stringArray(forKey: "folders") == nil ? picturesFolder : f) } }
         catch { message = error.localizedDescription }
@@ -289,19 +412,20 @@ final class Model: ObservableObject {
 }
 
 struct Card: View {
-    let theme: Theme, on: Bool
+    let theme: Theme, on: Bool, dark: Bool
+    var worn: Bool? = nil   // the quick picker highlights one look while you wear another
     var body: some View {
         let color = Color(nsColor: theme.color)
         VStack(alignment: .leading, spacing: 8) {
             Color.clear.aspectRatio(1.54, contentMode: .fit)
-                .overlay { Image(nsImage: theme.thumb).resizable().scaledToFill() }
+                .overlay { Image(nsImage: theme.thumb).resizable().scaledToFill().overlay(Color(nsColor: theme.shade).opacity(dark ? 1 - theme.dim : 0)) }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(on ? color : Color.primary.opacity(0.12), lineWidth: on ? 4 : 1) }
             HStack {
                 Image(systemName: "folder.fill").foregroundStyle(color)
                 Text(theme.name).lineLimit(1)
                 Spacer()
-                if on { Image(systemName: "checkmark.circle.fill").foregroundStyle(color) }
+                if worn ?? on { Image(systemName: "checkmark.circle.fill").foregroundStyle(color) }
             }
         }.contentShape(Rectangle())
     }
@@ -314,16 +438,26 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Pick a look for the desktop you're on").font(.title2.bold())
                 Text("To style another desktop, switch to it, then click Bowtique in the Dock.").foregroundStyle(.secondary)
+                if let hint = QuickPicker.hint { Text(hint).foregroundStyle(.secondary) }
+                Picker("Version", selection: $m.style) { ForEach(Style.allCases, id: \.self) { Text($0.rawValue) } }
+                    .pickerStyle(.segmented).fixedSize().padding(.top, 6)
+                    .help("Every look has a light and a dark version. Your Mac's own Dark Mode setting stays as it is.")
                 Toggle("Change icon and folder color when I switch desktops", isOn: $m.matchDesktops).padding(.top, 4)
                     .help("Works while Bowtique is open. You can close this window.")
+                UpdateRow(u: Updater.shared)
             }.frame(maxWidth: .infinity, alignment: .leading).padding([.horizontal, .top], 22)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 18)], alignment: .leading, spacing: 18) {
                 ForEach(m.shelves) { shelf in
                     Section {
                         ForEach(shelf.themes) { t in
-                            Button { m.run { try apply(t) } } label: { Card(theme: t, on: m.isOn(t)) }
+                            Button { m.run { try apply(t) } } label: { Card(theme: t, on: m.isOn(t), dark: Style.isDark) }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(t.name).accessibilityAddTraits(m.isOn(t) ? .isSelected : [])
+                                .overlay(alignment: .topTrailing) {
+                                    ShareLink(item: SharedLook(theme: t), preview: SharePreview(t.name, image: Image(nsImage: t.thumb))) { Image(systemName: "square.and.arrow.up").frame(width: 28, height: 28).background(.regularMaterial, in: Circle()) }
+                                        .buttonStyle(.plain).padding(8)
+                                        .accessibilityLabel("Share \(t.name)").help("Send this look to a friend. They drop it on their Bowtique window.")
+                                }
                         }
                     } header: {
                         Text(shelf.name).font(.title3.bold()).padding(.top, 10).accessibilityAddTraits(.isHeader)
@@ -338,6 +472,7 @@ struct ContentView: View {
             }
         }
         .background(m.tint.opacity(0.10))
+        .dropDestination(for: URL.self) { files, _ in m.add(files); return true }
         .toolbar {
             Button { m.openPictures() } label: { Label("Add Pictures", systemImage: "folder.badge.plus") }
                 .help("Open the pictures folder. Any picture you put in a collection becomes a look.")
@@ -354,15 +489,183 @@ struct ContentView: View {
     }
 }
 
+// MARK: Quick picker
+
+/// Control-Option-Command-B opens a strip of looks over whatever you're doing. Works while Bowtique is running, even with its window closed.
+final class QuickPicker: ObservableObject {
+    static let shared = QuickPicker()
+    static var hint: String? { shared.registered ? "Press ⌃⌥⌘B anywhere to change your look quickly." : nil }
+    @Published var query = "" { didSet { index = 0 } }
+    @Published var index = 0
+    private(set) var registered = false
+    private var key: EventHotKeyRef?, panel: KeyPanel?
+    var found: [Theme] { Model.shared.themes.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) } }
+
+    func register() {
+        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in QuickPicker.shared.toggle(); return noErr }, 1, &type, nil, nil)
+        registered = RegisterEventHotKey(UInt32(kVK_ANSI_B), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x424F5754, id: 1), GetApplicationEventTarget(), 0, &key) == noErr
+    }
+    func toggle() {
+        if let p = panel { panel = nil; p.close(); return }
+        query = ""; index = found.firstIndex(where: Model.shared.isOn) ?? 0
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        let size = NSSize(width: min(980, screen.visibleFrame.width - 40), height: 250)
+        let p = KeyPanel(contentRect: NSRect(x: screen.frame.midX - size.width / 2, y: screen.visibleFrame.midY - size.height / 2, width: size.width, height: size.height),
+                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.level = .floating; p.isOpaque = false; p.backgroundColor = .clear; p.isReleasedWhenClosed = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.contentView = NSHostingView(rootView: QuickView(q: self, m: Model.shared))
+        p.onKey = { [weak self] in self?.press($0) }
+        p.onLeave = { [weak self] in if self?.panel != nil { self?.toggle() } }
+        panel = p; p.makeKeyAndOrderFront(nil)
+    }
+    func choose(_ t: Theme) { if panel != nil { toggle() }; Model.shared.run { try apply(t) } }
+    private func press(_ e: NSEvent) {
+        switch Int(e.keyCode) {
+        case kVK_Escape: toggle()
+        case kVK_LeftArrow: index = max(0, index - 1)
+        case kVK_RightArrow: index = min(max(0, found.count - 1), index + 1)
+        case kVK_UpArrow: Model.shared.style = .light
+        case kVK_DownArrow: Model.shared.style = .dark
+        case kVK_Return, kVK_ANSI_KeypadEnter: if found.indices.contains(index) { choose(found[index]) }
+        case kVK_Delete: query = String(query.dropLast())
+        default:
+            if e.modifierFlags.isDisjoint(with: [.command, .control]), let c = e.characters, c.allSatisfy({ $0.isLetter || $0.isNumber || $0 == " " }) { query += c }
+        }
+    }
+}
+final class KeyPanel: NSPanel {
+    var onKey: (NSEvent) -> Void = { _ in }, onLeave: () -> Void = {}
+    override var canBecomeKey: Bool { true }
+    override func sendEvent(_ e: NSEvent) { if e.type == .keyDown { onKey(e) } else { super.sendEvent(e) } }
+    override func resignKey() { super.resignKey(); onLeave() }
+}
+struct QuickView: View {
+    @ObservedObject var q: QuickPicker
+    @ObservedObject var m: Model
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(q.query.isEmpty ? "Type to search" : q.query).font(.title3.bold()).foregroundStyle(q.query.isEmpty ? .secondary : .primary)
+                Spacer()
+                Text("←→ choose   ↑ light   ↓ dark   ↩ wear it   esc close").foregroundStyle(.secondary)
+            }
+            if q.found.isEmpty { Text("No looks with that name").frame(maxWidth: .infinity, maxHeight: .infinity) }
+            ScrollViewReader { r in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 14) {
+                        ForEach(Array(q.found.enumerated()), id: \.element.id) { i, t in
+                            Button { q.choose(t) } label: { Card(theme: t, on: i == q.index, dark: Style.isDark, worn: m.isOn(t)).frame(width: 210) }
+                                .buttonStyle(.plain).accessibilityLabel(t.name).accessibilityAddTraits(i == q.index ? .isSelected : [])
+                        }
+                    }
+                }
+                .onAppear { if q.found.indices.contains(q.index) { r.scrollTo(q.found[q.index].id, anchor: .center) } }
+                .onChange(of: q.index) { if q.found.indices.contains(q.index) { r.scrollTo(q.found[q.index].id, anchor: .center) } }
+            }
+        }
+        .padding(18).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+        .tint(m.tint)
+    }
+}
+
+// MARK: Updates
+
+/// Published next to each release as update.json. The signature covers the version and the zip's checksum, so only the holder of the private key can make one.
+struct Update: Codable {
+    let version, sha256, signature: String
+    static let key = "/7fyezxaUYunKEWHFT4+GQ0YGnxNiv5lT7pbhymue0E="
+    var isGenuine: Bool {
+        guard let k = Data(base64Encoded: Update.key), let s = Data(base64Encoded: signature), let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: k) else { return false }
+        return pub.isValidSignature(s, for: Data("bowtique\n\(version)\n\(sha256)".utf8))
+    }
+}
+final class Updater: ObservableObject {
+    static let shared = Updater()
+    @Published var ready: Update?
+    @Published var installing = false
+    @Published var automatic = settings.object(forKey: "autoUpdate") as? Bool ?? true { didSet { settings.set(automatic, forKey: "autoUpdate"); if automatic { check() } } }
+    private let feed = URL(string: settings.string(forKey: "updateFeed") ?? "https://github.com/1AyaNabil1/bowtique/releases/latest/download/")!
+    private let web = URLSession(configuration: .ephemeral)
+    private var timer: Timer?
+    static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+
+    func start() {
+        if automatic { check() }
+        timer = .scheduledTimer(withTimeInterval: 86400, repeats: true) { [weak self] _ in if self?.automatic == true { self?.check() } }
+    }
+    /// Being offline is normal, so a failed check stays quiet and tries again tomorrow.
+    func check() {
+        web.dataTask(with: feed.appending(path: "update.json")) { data, _, _ in
+            guard let data, let u = try? JSONDecoder().decode(Update.self, from: data), u.isGenuine,
+                  u.version.compare(Updater.version, options: .numeric) == .orderedDescending else { return }
+            DispatchQueue.main.async { self.ready = u }
+        }.resume()
+    }
+    func install() {
+        guard let u = ready, !installing else { return }
+        installing = true
+        web.downloadTask(with: feed.appending(path: "Bowtique.zip")) { file, _, error in
+            let result = Result { try self.replace(with: file, u, error) }   // the download is deleted when this closure returns
+            DispatchQueue.main.async {
+                self.installing = false
+                switch result {
+                case .success: self.reopen()
+                case .failure(let e): Model.shared.message = "The update didn't install, and nothing changed. \(e.localizedDescription)"
+                }
+            }
+        }.resume()
+    }
+    private func replace(with file: URL?, _ u: Update, _ error: Error?) throws {
+        guard let file else { throw error ?? ThemeError(text: "The download failed.") }
+        let fm = FileManager.default, app = Bundle.main.bundleURL
+        guard !app.path.contains("/AppTranslocation/"), fm.isWritableFile(atPath: app.deletingLastPathComponent().path) else {
+            throw ThemeError(text: "Move Bowtique to your Applications folder, open it from there and try again.")
+        }
+        guard SHA256.hash(data: try Data(contentsOf: file)).map({ String(format: "%02x", $0) }).joined() == u.sha256 else { throw ThemeError(text: "The download was damaged.") }
+        let dir = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: app, create: true)
+        defer { try? fm.removeItem(at: dir) }
+        let unzip = try Process.run(URL(filePath: "/usr/bin/ditto"), arguments: ["-x", "-k", file.path, dir.path])
+        unzip.waitUntilExit()
+        let new = dir.appending(path: "Bowtique.app"), info = NSDictionary(contentsOf: new.appending(path: "Contents/Info.plist"))
+        guard unzip.terminationStatus == 0, info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier, info?["CFBundleShortVersionString"] as? String == u.version else {
+            throw ThemeError(text: "The download isn't the right app.")
+        }
+        _ = try fm.replaceItemAt(app, withItemAt: new, options: .usingNewMetadataOnly)   // or the old download's "from the internet" flag carries over and macOS blocks the update
+    }
+    private func reopen() {
+        let p = Process(); p.executableURL = URL(filePath: "/bin/sh")
+        p.arguments = ["-c", "while kill -0 $0 2>/dev/null; do sleep 0.2; done; exec open \"$1\"", "\(getpid())", Bundle.main.bundleURL.path]
+        do { try p.run(); NSApp.terminate(nil) } catch { Model.shared.message = "The update is in. Quit Bowtique and open it again to use it." }
+    }
+}
+struct UpdateRow: View {
+    @ObservedObject var u: Updater
+    var body: some View {
+        Toggle("Check for updates every day", isOn: $u.automatic).help("Asks GitHub for the newest version. Nothing about you is sent.")
+        if let new = u.ready {
+            HStack {
+                Text("Bowtique \(new.version) is here 🎀").bold()
+                Button(u.installing ? "Updating…" : "Update and Reopen") { u.install() }.disabled(u.installing).buttonStyle(.borderedProminent)
+            }.padding(.top, 6)
+        }
+    }
+}
+
 struct BowtiqueApp: App {
     @NSApplicationDelegateAdaptor private var delegate: Delegate
-    private let model = Model()
-    var body: some Scene { Window("Bowtique", id: "main") { ContentView(m: model) }.defaultSize(width: 780, height: 680) }
+    var body: some Scene { Window("Bowtique", id: "main") { ContentView(m: .shared) }.defaultSize(width: 780, height: 680) }
 }
 final class Delegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ n: Notification) { QuickPicker.shared.register() }
+    func applicationDidFinishLaunching(_ n: Notification) { Updater.shared.start() }
     func applicationDidBecomeActive(_ n: Notification) {
-        for w in NSApp.windows { w.collectionBehavior.insert(.moveToActiveSpace) }   // the window comes to the desktop you're on
+        for w in NSApp.windows where !(w is KeyPanel) { w.collectionBehavior.insert(.moveToActiveSpace) }   // the window comes to the desktop you're on
     }
+    // the shortcut and the color matching keep working with the window closed
+    func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { false }
+    func application(_ a: NSApplication, open files: [URL]) { Model.shared.add(files) }
 }
 
 // The same actions without the window, used by test.sh
@@ -375,6 +678,7 @@ do {
         _ = NSApplication.shared
         guard args.count > 2, let t = try Library().load().flatMap(\.themes).first(where: { $0.name.lowercased() == args[2].lowercased() }) else { throw ThemeError(text: "No theme with that name") }
         try apply(t)
+    case "--import": try importPictures(args.dropFirst(2).map { URL(filePath: $0) })
     case "--restore": _ = NSApplication.shared; try restore()
     default: BowtiqueApp.main()
     }
