@@ -54,6 +54,8 @@ Don't move or delete a picture while it's your wallpaper.
 
 Click the curved arrow at the top of the window. Your old icon color comes back, along with the old wallpaper on the desktop you're on. Do the same on your other desktops.
 
+If you used the same look on two desktops that had different wallpapers, Bowtique only remembers one of the two, so you may need to set the other again yourself.
+
 To remove Bowtique, undo your look first, then delete the app and the **Pictures → Bowtique** folder.
 
 ## 🔒 Is it safe?
