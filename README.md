@@ -14,7 +14,7 @@
 
 - 🖼️ **41 looks in 4K**, from pink and bows to vintage florals and dreamy skies
 - 📁 **Everything matches:** Bowtique finds the main color in the picture and uses it for your icons, folders and widgets
-- 🌗 **Light and dark:** every look has a dark version, or let it match your Mac
+- 🌗 **Light and dark:** choose light or dark icons and folders for any look, or let them match your Mac
 - 💞 **A different look for each desktop:** the colors change as you swipe between them (while Bowtique is open)
 - 📸 **Your own pictures too:** drop them in a folder and they become looks
 - ⌨️ **A quick picker:** press **⌃⌥⌘B** anywhere to change your look (while Bowtique is open)
@@ -23,10 +23,8 @@
 
 ## ✨ New in 1.1
 
-### 🌗 Every look, light or dark
-Pick **Light**, **Dark** or **Match My Mac** at the top of the window. Your Mac's own Dark Mode setting stays as it is.
-
-<img src="docs/app-dark.png" alt="The Bowtique window with the dark version of every look" width="820">
+### 🌗 Light or dark icons
+Pick **Light**, **Dark** or **Match My Mac** at the top of the window to change your icons, folders and widgets. Your picture and your Mac's own Dark Mode setting stay as they are.
 
 ### ⌨️ Change your look from anywhere
 Press **⌃⌥⌘B** (Control, Option, Command and B) while Bowtique is open. Type to search, use the arrow keys to choose, and press Return to wear it. You can close the window, just don't quit the app.
@@ -79,7 +77,7 @@ Click the curved arrow at the top of the window. Your old icon color comes back,
 
 If you used the same look on two desktops that had different wallpapers, Bowtique only remembers one of the two, so you may need to set the other again yourself.
 
-To remove Bowtique, undo your look first, then delete the app, the **Pictures → Bowtique** folder and the **Bowtique** folder in your Library's **Application Support** (it holds the dark versions).
+To remove Bowtique, undo your look first, then delete the app and the **Pictures → Bowtique** folder.
 
 ## 🔒 Is it safe?
 

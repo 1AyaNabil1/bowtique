@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 // Bowtique: sets the wallpaper and macOS's own "Icon, widget & folder color" to match it. Nothing else.
 let picturesFolder = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0].appending(path: "Bowtique")
 let sharedFolder = picturesFolder.appending(path: "Shared with Me")
-let supportFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "Bowtique")
 let settings = UserDefaults.standard
 let backup = UserDefaults(suiteName: "bowtique.backup")!
 
@@ -48,7 +47,7 @@ let iconKeys = ["AppleIconAppearanceTheme", "AppleIconAppearanceTintColor", "App
 
 struct ThemeError: LocalizedError { let text: String; var errorDescription: String? { text } }
 
-/// Which version of a look to show. The Mac's own Light or Dark Mode is only read, never changed.
+/// How the icons, folders and widgets look. The picture stays the same, and the Mac's own Light or Dark Mode never changes.
 enum Style: String, CaseIterable {
     case light = "Light", dark = "Dark", auto = "Match My Mac"
     static var current: Style {
@@ -58,14 +57,11 @@ enum Style: String, CaseIterable {
         }
         set { settings.set(newValue.rawValue, forKey: "style") }
     }
-    static var isDark: Bool { current == .dark || current == .auto && pref("AppleInterfaceStyle") == "Dark" }
     var iconTheme: (UInt32, String) { self == .light ? (7, "TintedLight") : self == .dark ? (8, "TintedDark") : (6, "TintedAutomatic") }
 }
 
 struct Theme: Identifiable {
     let url: URL, thumb: NSImage, color: NSColor
-    /// How much light the dark version keeps. 1 means the picture is dark already.
-    let dim: Double
     var id: URL { url }
     var name: String { niceName(url) }
 
@@ -73,24 +69,6 @@ struct Theme: Identifiable {
         let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 640] as CFDictionary
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { return nil }
         self.url = url; thumb = NSImage(cgImage: img, size: .zero); color = mainColor(img)
-        let b = brightness(img); dim = b < 0.3 ? 1 : max(0.38, 0.28 / b)
-    }
-
-    // The dark version is a separate file outside the pictures folder, made the first time it's needed. Its name comes from the picture's path, so it can be traced back to its look.
-    private var darkFile: URL {
-        let id = SHA256.hash(data: Data(url.path.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
-        return supportFolder.appending(path: "Dark/\(url.deletingPathExtension().lastPathComponent) \(id).jpg")
-    }
-    /// A deep version of the look's own color. Darkening with black turns pale pinks grey.
-    var shade: NSColor { NSColor(colorSpace: .sRGB, hue: color.hueComponent, saturation: min(1, color.saturationComponent * 1.9), brightness: 0.2, alpha: 1) }
-    func shows(_ u: URL?) -> Bool { u != nil && (u!.path == url.path || u!.path == darkFile.path) }
-    func picture() throws -> URL {
-        guard Style.isDark, dim < 1 else { return url }
-        func date(_ u: URL) -> Date? { (try? FileManager.default.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date }
-        if let made = date(darkFile), let source = date(url), made >= source { return darkFile }
-        try FileManager.default.createDirectory(at: darkFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try cleanJPEG(url, to: darkFile, dim: dim, shade: shade)
-        return darkFile
     }
 }
 
@@ -125,17 +103,10 @@ final class Library {
 }
 
 /// Writes a fresh JPEG with only the picture in it. Photos can carry the place they were taken, so nothing else is copied.
-func cleanJPEG(_ from: URL, to: URL, dim: Double = 1, shade: NSColor = .black) throws {
+func cleanJPEG(_ from: URL, to: URL) throws {
     let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 6016] as CFDictionary
     let bad = ThemeError(text: "Bowtique can't use \(from.lastPathComponent). Try a JPG, PNG or HEIC picture.")
-    guard let src = CGImageSourceCreateWithURL(from as CFURL, nil), var img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { throw bad }
-    if dim < 1 {
-        let r = CGRect(x: 0, y: 0, width: img.width, height: img.height)
-        guard let c = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.displayP3)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw bad }
-        c.setFillColor(shade.cgColor); c.fill(r); c.setAlpha(dim); c.draw(img, in: r)
-        guard let out = c.makeImage() else { throw bad }
-        img = out
-    }
+    guard let src = CGImageSourceCreateWithURL(from as CFURL, nil), let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { throw bad }
     let data = NSMutableData()
     guard let d = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw bad }
     CGImageDestinationAddImage(d, img, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
@@ -166,14 +137,6 @@ struct SharedLook: Transferable {
             return SentTransferredFile(f)
         }
     }
-}
-
-/// Average brightness, 0 to 1.
-func brightness(_ img: CGImage) -> Double {
-    let n = 32; var px = [UInt8](repeating: 0, count: n * n)
-    let ctx = CGContext(data: &px, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
-    ctx.draw(img, in: CGRect(x: 0, y: 0, width: n, height: n))
-    return Double(px.reduce(0) { $0 + Int($1) }) / Double(px.count) / 255
 }
 
 /// The picture's strongest colour family. A plain average would turn pale pictures muddy.
@@ -261,30 +224,16 @@ var iconsThemed: Bool { backup.string(forKey: "applied") != nil }
 var canRestoreNow: Bool { iconsThemed || NSScreen.screens.contains { s in wallpaper(s).map { walls[screenID(s) + "|" + $0.path] != nil } ?? false } }
 
 func apply(_ t: Theme) throws {
-    try setPicture(t, on: NSScreen.screens)
-    try applyColor(t)
-}
-
-/// Gives each display the light or dark version of the look it already shows, then matches the icons to the main display.
-func restyle(_ themes: [Theme], icons: Bool) throws {
-    for s in NSScreen.screens {
-        guard let now = wallpaper(s), let t = themes.first(where: { $0.shows(now) }) else { continue }
-        if try t.picture().path != now.path { try setPicture(t, on: [s]) }
-        if icons, s == NSScreen.main { try applyColor(t) }
-    }
-}
-
-func setPicture(_ t: Theme, on screens: [NSScreen]) throws {
-    let pic = try t.picture()
     var w = walls
-    for s in screens {
-        guard let old = wallpaper(s), old.path != pic.path else { continue }
+    for s in NSScreen.screens {
+        guard let old = wallpaper(s), old.path != t.url.path else { continue }
         let id = screenID(s) + "|"
-        w[id + pic.path] = w[id + old.path] ?? old.path   // theme after theme keeps the real original
+        w[id + t.url.path] = w[id + old.path] ?? old.path   // theme after theme keeps the real original
     }
     let fill: [NSWorkspace.DesktopImageOptionKey: Any] = [.imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue, .allowClipping: true]
-    for s in screens { try NSWorkspace.shared.setDesktopImageURL(pic, for: s, options: fill) }
+    for s in NSScreen.screens { try NSWorkspace.shared.setDesktopImageURL(t.url, for: s, options: fill) }
     walls = w
+    try applyColor(t)
 }
 
 func applyColor(_ t: Theme) throws {
@@ -354,25 +303,20 @@ final class Model: ObservableObject {
             // let the swipe finish before asking which picture is showing
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self?.desktopChanged() }
         }
-        modeWatcher = DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if self?.style == .auto { self?.styleChanged() } }
-        }
     }
-    private var modeWatcher: NSObjectProtocol?
-    /// Other desktops get their light or dark version when you next visit them; macOS only lets apps change the one in view.
     func styleChanged() {
-        syncPrefs()
-        run { try restyle(themes, icons: iconsThemed) }
+        guard iconsThemed, let t = themes.first(where: isOn) else { return }
+        run { try applyColor(t) }
     }
     /// macOS has one icon color for the whole Mac, so follow the theme of whichever desktop is in view.
     func desktopChanged() {
         refreshCurrent()
-        guard iconsThemed, themes.contains(where: isOn) else { return }
-        run { try restyle(themes, icons: matchDesktops) }
+        guard matchDesktops, iconsThemed, let t = themes.first(where: isOn) else { return }
+        run { try applyColor(t) }
     }
     @Published var message: String?
 
-    func isOn(_ t: Theme) -> Bool { t.shows(current) }
+    func isOn(_ t: Theme) -> Bool { t.url.path == current?.path }
     var tint: Color {
         guard let t = themes.first(where: isOn) else { return .pink }
         return Color(nsColor: t.color)
@@ -412,13 +356,13 @@ final class Model: ObservableObject {
 }
 
 struct Card: View {
-    let theme: Theme, on: Bool, dark: Bool
+    let theme: Theme, on: Bool
     var worn: Bool? = nil   // the quick picker highlights one look while you wear another
     var body: some View {
         let color = Color(nsColor: theme.color)
         VStack(alignment: .leading, spacing: 8) {
             Color.clear.aspectRatio(1.54, contentMode: .fit)
-                .overlay { Image(nsImage: theme.thumb).resizable().scaledToFill().overlay(Color(nsColor: theme.shade).opacity(dark ? 1 - theme.dim : 0)) }
+                .overlay { Image(nsImage: theme.thumb).resizable().scaledToFill() }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(on ? color : Color.primary.opacity(0.12), lineWidth: on ? 4 : 1) }
             HStack {
@@ -439,9 +383,9 @@ struct ContentView: View {
                 Text("Pick a look for the desktop you're on").font(.title2.bold())
                 Text("To style another desktop, switch to it, then click Bowtique in the Dock.").foregroundStyle(.secondary)
                 if let hint = QuickPicker.hint { Text(hint).foregroundStyle(.secondary) }
-                Picker("Version", selection: $m.style) { ForEach(Style.allCases, id: \.self) { Text($0.rawValue) } }
+                Picker("Icons and folders", selection: $m.style) { ForEach(Style.allCases, id: \.self) { Text($0.rawValue) } }
                     .pickerStyle(.segmented).fixedSize().padding(.top, 6)
-                    .help("Every look has a light and a dark version. Your Mac's own Dark Mode setting stays as it is.")
+                    .help("Your picture and your Mac's own Dark Mode setting stay as they are.")
                 Toggle("Change icon and folder color when I switch desktops", isOn: $m.matchDesktops).padding(.top, 4)
                     .help("Works while Bowtique is open. You can close this window.")
                 UpdateRow(u: Updater.shared)
@@ -450,7 +394,7 @@ struct ContentView: View {
                 ForEach(m.shelves) { shelf in
                     Section {
                         ForEach(shelf.themes) { t in
-                            Button { m.run { try apply(t) } } label: { Card(theme: t, on: m.isOn(t), dark: Style.isDark) }
+                            Button { m.run { try apply(t) } } label: { Card(theme: t, on: m.isOn(t)) }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(t.name).accessibilityAddTraits(m.isOn(t) ? .isSelected : [])
                                 .overlay(alignment: .topTrailing) {
@@ -549,14 +493,14 @@ struct QuickView: View {
             HStack {
                 Text(q.query.isEmpty ? "Type to search" : q.query).font(.title3.bold()).foregroundStyle(q.query.isEmpty ? .secondary : .primary)
                 Spacer()
-                Text("←→ choose   ↑ light   ↓ dark   ↩ wear it   esc close").foregroundStyle(.secondary)
+                Text("←→ choose   ↑ light icons   ↓ dark icons   ↩ wear it   esc close").foregroundStyle(.secondary)
             }
             if q.found.isEmpty { Text("No looks with that name").frame(maxWidth: .infinity, maxHeight: .infinity) }
             ScrollViewReader { r in
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 14) {
                         ForEach(Array(q.found.enumerated()), id: \.element.id) { i, t in
-                            Button { q.choose(t) } label: { Card(theme: t, on: i == q.index, dark: Style.isDark, worn: m.isOn(t)).frame(width: 210) }
+                            Button { q.choose(t) } label: { Card(theme: t, on: i == q.index, worn: m.isOn(t)).frame(width: 210) }
                                 .buttonStyle(.plain).accessibilityLabel(t.name).accessibilityAddTraits(i == q.index ? .isSelected : [])
                         }
                     }

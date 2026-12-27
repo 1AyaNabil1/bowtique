@@ -11,7 +11,7 @@ a=$(mine); o=$(others); ok=1
 "$app" --apply "Sunset Deer" -style Light || ok=0; sleep 2; b=$(mine); [[ "$(others)" == "$o" ]] || { echo "something else changed"; ok=0; }
 "$app" --apply "Green Trellis" -style Light || ok=0; sleep 2; c=$(mine)
 "$app" --apply "House of Dreams" -style Dark || ok=0; sleep 2; e=$(mine); [[ "$(others)" == "$o" ]] || { echo "something else changed"; ok=0; }
-[[ "$e" == *TintedDark*Bowtique/Dark/* ]] || { echo "the dark version didn't show"; ok=0; }
+[[ "$e" == *TintedDark*/the-house-of-dreams* ]] || { echo "dark must change the icons and keep the picture"; ok=0; }
 "$app" --apply "Sunset Deer" -style Light || ok=0; sleep 2
 "$app" --restore || ok=0; sleep 2; d=$(mine); [[ "$(others)" == "$o" ]] || { echo "something else changed"; ok=0; }
 echo "BEFORE\n$a\nSUNSET DEER\n$b\nGREEN TRELLIS\n$c\nHOUSE OF DREAMS, DARK\n$e\nRESTORED\n$d"

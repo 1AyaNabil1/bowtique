@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Builds "build/Bowtique.app" and the zip to share (needs only the command line tools)
 set -e
-version=1.1.0 build=2
+version=1.1.1 build=3
 cd "${0:h}"; app="build/Bowtique.app"; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cp Bowtique.swift "$tmp/main.swift"
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 "$tmp/main.swift" -o "$tmp/Bowtique"
