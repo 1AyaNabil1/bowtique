@@ -5,6 +5,7 @@ import CryptoKit
 import UniformTypeIdentifiers
 
 // Bowtique: sets the wallpaper and macOS's own "Icon, widget & folder color" to match it. Nothing else.
+// It goes online only to check GitHub for updates and to fetch a Pinterest picture you drop or paste.
 let picturesFolder = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0].appending(path: "Bowtique")
 let sharedFolder = picturesFolder.appending(path: "Shared with Me")
 let settings = UserDefaults.standard
@@ -40,7 +41,10 @@ func installPictures() throws {
 /// Optional nicer names for files or folders, saved as the `names` setting.
 func niceName(_ u: URL) -> String {
     let n = u.deletingPathExtension().lastPathComponent
-    return (settings.dictionary(forKey: "names") as? [String: String])?[n] ?? n.prefix(1).uppercased() + n.dropFirst()
+    if let name = (settings.dictionary(forKey: "names") as? [String: String])?[n] { return name }
+    // imported pictures are named by a hash, so show a short readable name instead
+    for (p, label, hex) in [("pin_", "Pin ", 32), ("drop_", "Picture ", 16)] where n.hasPrefix(p) && n.count == p.count + hex && n.dropFirst(p.count).allSatisfy(\.isHexDigit) { return label + n.dropFirst(p.count).prefix(5) }
+    return n.prefix(1).uppercased() + n.dropFirst()
 }
 
 let iconKeys = ["AppleIconAppearanceTheme", "AppleIconAppearanceTintColor", "AppleIconAppearanceCustomTintColor"]
@@ -60,10 +64,12 @@ enum Style: String, CaseIterable {
     var iconTheme: (UInt32, String) { self == .light ? (7, "TintedLight") : self == .dark ? (8, "TintedDark") : (6, "TintedAutomatic") }
 }
 
-struct Theme: Identifiable {
+struct Theme: Identifiable, Equatable {
     let url: URL, thumb: NSImage, color: NSColor
     var id: URL { url }
     var name: String { niceName(url) }
+    // the library makes a new thumbnail only when the file changes, so the same one means the same picture
+    static func == (a: Theme, b: Theme) -> Bool { a.url == b.url && a.thumb === b.thumb }
 
     init?(_ url: URL) {
         let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 640] as CFDictionary
@@ -72,7 +78,7 @@ struct Theme: Identifiable {
     }
 }
 
-struct Shelf: Identifiable {
+struct Shelf: Identifiable, Equatable {
     let url: URL, themes: [Theme]
     var id: URL { url }
     var name: String { niceName(url) }
@@ -327,16 +333,18 @@ final class Model: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.refreshCurrent() }
     }
     func refreshCurrent() {
-        current = NSScreen.main.flatMap(wallpaper)
-        canRestore = canRestoreNow
+        let now = NSScreen.main.flatMap(wallpaper), restorable = canRestoreNow
+        if now != current { current = now }   // only real changes, as in reload()
+        if restorable != canRestore { canRestore = restorable }
     }
     func reload() {
         queue.async { [library] in
             let result = Result { try library.load() }
             DispatchQueue.main.async {
-                self.loading = false
+                // every @Published assignment redraws the window, even an equal one, and this runs on each activation
+                if self.loading { self.loading = false }
                 switch result {
-                case .success(let s): self.shelves = s
+                case .success(let s): if s != self.shelves { self.shelves = s }
                 case .failure(let e): self.shelves = []; self.message = "Bowtique can't read its pictures. If you said no when macOS asked, allow it in System Settings > Privacy & Security > Files and Folders.\n\n\(e.localizedDescription)"
                 }
                 self.refreshCurrent()
@@ -353,6 +361,27 @@ final class Model: ObservableObject {
         do { if let f = try collectionFolders().first { NSWorkspace.shared.open(settings.stringArray(forKey: "folders") == nil ? picturesFolder : f) } }
         catch { message = error.localizedDescription }
     }
+
+    // Importing
+    @Published var dropTargeted = false
+    @Published var importing = 0
+    @Published var toast: Toast?
+    @Published var target: URL?   // the collection whose "Find on Pinterest" was clicked; drops go there until Done
+    @Published var floating = false {
+        didSet {
+            guard floating != oldValue else { return }   // a second "Find on Pinterest" must not record .floating as the level to go back to
+            if floating {
+                pinned = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !($0 is KeyPanel) })   // Bowtique's own window, not every one of the app's
+                levelBefore = pinned?.level ?? .normal
+                pinned?.level = .floating
+            } else { pinned?.level = levelBefore; pinned = nil; target = nil }
+        }
+    }
+    weak var pinned: NSWindow?
+    var levelBefore = NSWindow.Level.normal
+    var targetFolder: URL { target ?? importFolder() }
+    var toastTimer: DispatchWorkItem?   // used by Model+Bowtique.swift
+    var lastImport: Task<Void, Never>?
 }
 
 struct Card: View {
@@ -404,7 +433,13 @@ struct ContentView: View {
                                 }
                         }
                     } header: {
-                        Text(shelf.name).font(.title3.bold()).padding(.top, 10).accessibilityAddTraits(.isHeader)
+                        HStack {
+                            Text(shelf.name).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            Button { m.findOnPinterest(shelf.url) } label: { Label("Find on Pinterest", systemImage: "plus") }
+                                .buttonStyle(.borderless).accessibilityLabel("Find \(shelf.name) wallpapers on Pinterest")
+                                .help("Search Pinterest for \(shelf.name) wallpapers, then drag the ones you like into this window")
+                        }.padding(.top, 10)
                     }
                 }
             }.padding(22)
@@ -412,12 +447,14 @@ struct ContentView: View {
         .overlay {
             if m.loading { ProgressView("Getting your looks ready…") }
             else if m.shelves.isEmpty {
-                ContentUnavailableView("No pictures yet", systemImage: "photo", description: Text("Add a folder of pictures to Pictures > Bowtique."))
+                ContentUnavailableView("No pictures yet", systemImage: "photo", description: Text("Add a folder of pictures to Pictures > Bowtique, or drag pictures from Pinterest here."))
             }
         }
+        .importUI(m)
         .background(m.tint.opacity(0.10))
-        .dropDestination(for: URL.self) { files, _ in m.add(files); return true }
         .toolbar {
+            Button { m.findOnPinterest(nil) } label: { Label("Find on Pinterest", systemImage: "plus.circle") }
+                .help("Search Pinterest for wallpapers, then drag the ones you like into this window or paste them with ⌘V")
             Button { m.openPictures() } label: { Label("Add Pictures", systemImage: "folder.badge.plus") }
                 .help("Open the pictures folder. Any picture you put in a collection becomes a look.")
             Button { m.run(restore) } label: { Label("Restore My Original Look", systemImage: "arrow.uturn.backward") }
@@ -599,7 +636,11 @@ struct UpdateRow: View {
 
 struct BowtiqueApp: App {
     @NSApplicationDelegateAdaptor private var delegate: Delegate
-    var body: some Scene { Window("Bowtique", id: "main") { ContentView(m: .shared) }.defaultSize(width: 780, height: 680) }
+    var body: some Scene {
+        Window("Bowtique", id: "main") { ContentView(m: .shared) }.defaultSize(width: 780, height: 680)
+            // nothing in the window takes text, so ⌘V can mean "import what I copied"
+            .commands { CommandGroup(replacing: .pasteboard) { Button("Paste Image or Pin Link") { Model.shared.paste() }.keyboardShortcut("v") } }
+    }
 }
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ n: Notification) { QuickPicker.shared.register() }
@@ -623,6 +664,22 @@ do {
         guard args.count > 2, let t = try Library().load().flatMap(\.themes).first(where: { $0.name.lowercased() == args[2].lowercased() }) else { throw ThemeError(text: "No theme with that name") }
         try apply(t)
     case "--import": try importPictures(args.dropFirst(2).map { URL(filePath: $0) })
+    case "--import-pin":   // used by test-import.sh: Bowtique --import-pin <file or https link> -folders '("/some/folder")'
+        guard args.count > 2, let u = args[2].lowercased().hasPrefix("https://") ? URL(string: args[2]) : URL(filePath: args[2]).absoluteURL else { throw ThemeError(text: "Give a file or an https link") }
+        let pb = NSPasteboard.withUniqueName(), done = DispatchSemaphore(value: 0)
+        pb.writeObjects([u as NSURL])
+        let items = sources(pb)
+        pb.releaseGlobally()
+        Task.detached {
+            do {
+                switch try await ingest(items.first ?? [], into: importFolder()) {
+                case .saved(let u, let w, let h): print("saved", u.lastPathComponent, w, h)
+                case .duplicate(let u): print("duplicate", u.lastPathComponent)
+                }
+            } catch { print("failed:", describe(error)); exit(1) }
+            done.signal()
+        }
+        done.wait()
     case "--restore": _ = NSApplication.shared; try restore()
     default: BowtiqueApp.main()
     }

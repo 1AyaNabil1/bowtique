@@ -4,7 +4,7 @@ set -e
 version=1.1.1 build=3
 cd "${0:h}"; app="build/Bowtique.app"; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cp Bowtique.swift "$tmp/main.swift"
-xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 "$tmp/main.swift" -o "$tmp/Bowtique"
+xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 "$tmp/main.swift" *+Bowtique.swift -o "$tmp/Bowtique"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$tmp/Bowtique" "$app/Contents/MacOS/Bowtique"
 cp AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
