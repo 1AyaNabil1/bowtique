@@ -19,7 +19,7 @@
 - 📸 **Your own pictures too:** drop them in a folder and they become looks
 - ⌨️ **A quick picker:** press **⌃⌥⌘B** anywhere to change your look (while Bowtique is open)
 - 💌 **Looks to share:** send one to a friend, and they drop it on their Bowtique window
-- 📌 **Straight from Pinterest:** drag a pin into the window and Bowtique saves the picture, in the biggest size it can find
+- 📌 **Straight from Pinterest (coming in 1.2):** drag a pin into the window and Bowtique saves the picture, in the biggest size it can find
 - 🎀 **One click to undo**, and your old look comes back
 
 ## ✨ New in 1.1
@@ -68,9 +68,9 @@ The dot under each picture is the color your icons and folders get.
 
 Your pictures live in **Pictures → Bowtique**. Put a picture in any of the folders there and it becomes a look. Make a new folder and it becomes a new collection. PNG, JPG and HEIC all work.
 
-To share a look, click the share button on its picture. Your friend gets a normal JPG, without hidden details like where a photo was taken. Pictures opened with Bowtique go in **Shared with Me**.
+To share a look, click the share button on its picture. Your friend gets a normal JPG, without hidden details like where a photo was taken. Pictures you drop on the Bowtique window go in **Shared with Me**.
 
-**From Pinterest or the web:** click **+ Find on Pinterest** next to a collection. Your browser opens a search for wide wallpapers, and Bowtique stays on top so you can drag pins straight into it. Drags from Finder work too, and so does pasting a copied picture or Pin link with ⌘V. Bowtique tries to find a larger version of each Pinterest picture (if it can't, you get the smaller one), and WebP, TIFF and GIF pictures are converted so they show up. Pictures go into the collection you clicked, or into a **Pinterest** collection. Bowtique skips a pin it recognizes as already in that collection, though the same picture saved some other way can still turn up twice. **Undo** on the little message moves a picture you just added to the Trash.
+**From Pinterest or the web (coming in 1.2):** click **+ Find on Pinterest** next to a collection. Your browser opens a search for wide wallpapers, and Bowtique stays on top so you can drag pins straight into it. While it stays on top, drags from Finder go there too, and so does pasting a copied picture or Pin link with ⌘V. Bowtique tries to find a larger version of each Pinterest picture (if it can't, you get the smaller one), and WebP, TIFF and GIF pictures are converted so they show up. Pictures go into the collection you clicked, or into a **Pinterest** collection. Bowtique skips a pin it recognizes as already in that collection, though the same picture saved some other way can still turn up twice. **Undo** on the little message moves a picture you just added to the Trash.
 
 Pinterest pictures belong to the people who made them. Keep the ones you save for your own Mac.
 
@@ -88,8 +88,8 @@ To remove Bowtique, undo your look first, then delete the app and the **Pictures
 
 - It changes only the wallpaper and the icon, widget and folder color. Those are settings you can also change yourself in System Settings.
 - It never asks for your password and collects nothing about you.
-- It goes online only to ask GitHub for a newer version (when it opens and once a day, which you can turn off in the window; updates are signed, and Bowtique refuses any that aren't from me) and—only when you drop or paste a Pinterest picture or link—to Pinterest, to fetch that picture (it may try a few sizes). It keeps no cookies or accounts and makes no other requests.
-- **Find on Pinterest** opens a search in your browser, and the collection's name becomes part of that search. Pinterest sees it, so don't name a collection after something private.
+- It goes online only to ask GitHub for a newer version (when it opens and once a day, which you can turn off in the window; updates are signed, and Bowtique refuses any that aren't from me) and, from 1.2, to Pinterest, only when you drop or paste a Pinterest picture or link, to fetch that picture (it may try a few sizes). It keeps no cookies or accounts and makes no other requests.
+- **Find on Pinterest** (coming in 1.2) opens a search in your browser, and the collection's name becomes part of that search. Pinterest sees it, so don't name a collection after something private.
 - The app is in [`Bowtique.swift`](Bowtique.swift); the Pinterest import is in the `*+Bowtique.swift` files next to it.
 
 **Good to know:** Apple has no official way for apps to change the icon color, so Bowtique uses the same private macOS feature that System Settings does. A future macOS update could break that part. Your wallpapers would still work.

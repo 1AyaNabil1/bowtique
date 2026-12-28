@@ -10,7 +10,7 @@ extension View {
                         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(m.tint, style: StrokeStyle(lineWidth: 2, dash: [8, 6])).padding(10))
                         .overlay {
                             VStack(spacing: 6) {
-                                Text("Drop into \(niceName(m.targetFolder)) 🎀").font(.title2.weight(.semibold))
+                                Text(m.floating ? "Drop into \(niceName(m.targetFolder)) 🎀" : "Drop to add a look 🎀").font(.title2.weight(.semibold))
                                 Text("Pinterest thumbnails are swapped for the biggest size Bowtique finds").font(.caption).foregroundStyle(.secondary)
                             }
                         }

@@ -13,6 +13,9 @@ extension Model {
     func paste() { importItems(sources(.general), nothing: "Nothing to paste. Copy a picture or a Pin link first.") }
     func drop() -> Bool {
         let items = sources(NSPasteboard(name: .drag))
+        // plain files, such as a look a friend shared, keep their names and go to Shared with Me unless the window is pinned for a collection
+        let files = items.compactMap { s -> URL? in if s.count == 1, case .file(let u) = s[0] { return u }; return nil }
+        if !floating, !files.isEmpty, files.count == items.count { add(files); return true }
         importItems(items, nothing: "Couldn't read that drop. Try dragging the picture itself.")
         return !items.isEmpty
     }
