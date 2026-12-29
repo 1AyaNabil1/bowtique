@@ -1,0 +1,27 @@
+name: 🖼️ That picture is mine
+description: Ask for credit, or for a picture to be taken down
+title: "Picture: "
+body:
+  - type: input
+    id: picture
+    attributes:
+      label: Which picture?
+      description: Its name in Bowtique, or a link to it
+    validations:
+      required: true
+  - type: dropdown
+    id: want
+    attributes:
+      label: What would you like?
+      options:
+        - Take it down
+        - Add my name
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Where did you first share it, and what name should I use?
+      description: Everyone can see this issue, so leave out anything private.
+    validations:
+      required: true

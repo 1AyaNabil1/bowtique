@@ -1,0 +1,16 @@
+name: 💡 I have an idea
+description: Suggest something, or ask before starting a big change
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like, and why?
+    validations:
+      required: true
+  - type: checkboxes
+    id: build
+    attributes:
+      label: Do you want to build it?
+      options:
+        - label: Yes, I'd like to make this myself

@@ -113,6 +113,10 @@ cd bowtique
 
 </details>
 
+## 🤝 Want to help?
+
+Fixes, ideas and new looks are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It's short, and it says which pictures I can accept. Found a security problem? [Tell me privately](SECURITY.md).
+
 ## 🖼️ Picture credits
 
 I made the app, **not the pictures**. They belong to the people and studios who created them, and Bowtique isn't connected to or approved by any of them.
